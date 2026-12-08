@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Ninja de Colores 3D</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1a0f2e">
+<link rel="stylesheet" href="comun.css">
+<style>:root{--principal:#ff4d6d;--sombra:#a8203d} body{background:#0d0718} #escena{background:#1a0f2e}</style>
+</head>
+<body>
+<div id="escena">
+  <canvas id="lienzo3d"></canvas>
+  <canvas id="lienzo" aria-label="Área de juego"></canvas>
+  <div id="hud" class="oculto">
+    <div><div class="marcador" id="puntos">0</div><div class="sub" id="vidas">❤️❤️❤️</div></div>
+    <div class="iconos"><button class="icono btnSonido"></button></div>
+  </div>
+  <div id="menu" class="capa" style="background:rgba(13,7,24,.45)">
+    <button class="icono btnSonido esquina"></button>
+    <h1>NINJA<span>DE COLORES 3D</span></h1>
+    <div class="hueco"></div>
+    <button class="btn" id="btnJugar">JUGAR</button>
+    <div class="datos"><div class="dato">Récord <b id="menuRecord">0</b></div></div>
+    <p class="ayuda">Desliza para cortar solo las figuras del color que se indica arriba. El color cambia de repente… y más adelante, ¡las letras intentan engañarte!</p>
+    <a class="portal" href="https://rosnye.github.io/juegos-3d/">← Más juegos 3D</a>
+  </div>
+  <div id="fin" class="capa velo oculto">
+    <h2 id="finTitulo"></h2>
+    <div class="puntaje" id="finPuntos">0</div>
+    <div id="nuevoRecord" class="record oculto">¡NUEVO RÉCORD!</div>
+    <div class="datos" id="finDatos"></div>
+    <button class="btn" id="btnOtra">OTRA VEZ</button>
+    <button class="btn sec" id="btnMenu">Menú</button>
+  </div>
+</div>
+<script src="comun.js"></script>
+<script type="module">
+import { THREE, crearMundo, malla, mat } from './comun3d.js';
+const datos = guardado('ninjaColores3d.v1', {record:0, mudo:false});
+conectarSonido(datos);
+const L = prepararLienzo(), ctx = L.ctx, W = L.W;
+const M = crearMundo(L, {fondo:'#1a0f2e', fov:36, ambiente:1.2, sol:2.8, dirSol:[5, 8, 12], recorte:true});
+M.degradado('#2a1650', '#0d0718');
+const S = M.S;
+const COLORES = [
+  {n:'ROJO', c:'#ff4d6d', o:'#a8203d', forma:'circulo'},
+  {n:'AZUL', c:'#4dabff', o:'#1f5fa8', forma:'cuadro'},
+  {n:'AMARILLO', c:'#ffd23f', o:'#b08a10', forma:'triangulo'},
+  {n:'VERDE', c:'#5ee67a', o:'#2a9a40', forma:'estrella'}
+];
+const G = 900, R = 27;
+let J, reloj = 0;
+
+// ── Geometrías 3D de cada figura ──
+const estrella = new THREE.Shape();
+for (let k=0;k<10;k++) { const a = -Math.PI/2 + k*Math.PI/5, rr = k % 2 ? .5 : 1.1; k ? estrella.lineTo(Math.cos(a)*rr, Math.sin(a)*rr) : estrella.moveTo(Math.cos(a)*rr, Math.sin(a)*rr); }
+const GEOS = [
+  new THREE.SphereGeometry(1, 28, 20),
+  new THREE.BoxGeometry(1.6, 1.6, 1.6),
+  new THREE.ConeGeometry(1.15, 1.9, 3),
+  new THREE.ExtrudeGeometry(estrella, {depth:.7, bevelEnabled:true, bevelSize:.12, bevelThickness:.12, bevelSegments:2}).center()
+];
+const MATS = COLORES.map(c => new THREE.MeshStandardMaterial({color:c.c, roughness:.3, metalness:.1, emissive:c.o, emissiveIntensity:.2}));
+function mallaObjeto(o){
+  if (o.bomba) {
+    const g = new THREE.Group();
+    g.add(malla(new THREE.SphereGeometry(.95, 20, 16), mat('#22202a', {roughness:.3, metalness:.4})));
+    const anillo = new THREE.Mesh(new THREE.TorusGeometry(.96, .06, 8, 32), mat('#ff4d6d', {emissive:'#ff4d6d', emissiveIntensity:.8})); g.add(anillo);
+    const tapa = malla(new THREE.CylinderGeometry(.22, .22, .3, 10), mat('#555')); tapa.position.y = 1; g.add(tapa);
+    const chispa = new THREE.Mesh(new THREE.SphereGeometry(.18, 8, 6), new THREE.MeshBasicMaterial({color:'#ffd23f'})); chispa.position.y = 1.35; g.add(chispa);
+    g.userData.chispa = chispa; return g;
+  }
+  return malla(GEOS[o.col], MATS[o.col]);
+}
+// faroles de papel al fondo
+for (let i=0;i<9;i++) {
+  const f = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), new THREE.MeshStandardMaterial({color:'#5a3f8a', emissive:'#2a1650', emissiveIntensity:.6, roughness:.9, transparent:true, opacity:.55}));
+  f.scale.set(1, 1.3, 1); f.position.set(azar(-12, 12), azar(-30, 2), -18 - Math.random()*10); f.userData.fase = azar(0, 7); M.scene.add(f);
+}
+const tatami = malla(new THREE.BoxGeometry(80, .4, 40), mat('#3b2a5c', {roughness:.9})); M.scene.add(tatami);
+
+function quitar(o){ if (o.mesh) M.scene.remove(o.mesh); }
+function nueva(estado){
+  if (J) { for (const o of J.objs) quitar(o); for (const m of J.mitades) M.scene.remove(m.mesh); }
+  J = {estado, objs:[], mitades:[], trazo:[], corte:null, puntos:0, vidas:3, obj:0, tinta:0, tCambio:9, momento:0, t:0, tOla:.6, flash:0, rojo:0, trampa:false, avisoTrampa:0, cortados:0, pendientes:[]};
+}
+function demo(){ nueva('menu'); $('hud').classList.add('oculto'); $('menuRecord').textContent = datos.record; mostrarCapa('menu'); }
+function jugar(){ activarAudio(); M.limpiar(); nueva('jugando'); J.obj = azarInt(0, 3); J.tinta = J.obj; hud(); $('hud').classList.remove('oculto'); mostrarCapa(null); }
+function hud(){ $('puntos').textContent = J.puntos; const v = Math.max(0, J.vidas); $('vidas').textContent = '❤️'.repeat(v) + '🖤'.repeat(Math.max(0, 3 - v)); }
+function lanzar(col, bomba){
+  const VH = L.VH, x = azar(50, W - 50), h = VH*azar(.5, .8);
+  const o = {x, y:VH + 34, vx:(W/2 - x)*azar(.25, .75) + azar(-40, 40), vy:-Math.sqrt(2*G*h), col, bomba, rx:azar(0, 6), ry:azar(0, 6), vrx:azar(-3, 3), vry:azar(-3, 3), nacio:J.t};
+  o.mesh = mallaObjeto(o); o.mesh.scale.setScalar(R/S); M.scene.add(o.mesh); J.objs.push(o);
+}
+function ola(){
+  const max = Math.min(4, 1 + Math.floor(J.puntos/12)), n = azarInt(1, max);
+  let hay = false;
+  for (let i=0;i<n;i++) {
+    const bomba = J.estado !== 'menu' && J.puntos >= 15 && Math.random() < .12;
+    let col = azarInt(0, 3);
+    if (!bomba && !hay && i === n - 1 && Math.random() < .8) col = J.obj;
+    if (col === J.obj && !bomba) hay = true;
+    J.pendientes.push({t:i*.16, col, bomba});
+  }
+  J.tOla = azar(1.0, 1.6)*Math.max(.5, 1 - J.puntos/110);
+}
+function cambiarColor(){
+  let n; do n = azarInt(0, 3); while (n === J.obj);
+  J.obj = n; J.momento = J.t; J.tCambio = azar(6.5, 10); J.flash = .6;
+  J.trampa = J.puntos >= 25;
+  J.tinta = J.trampa && Math.random() < .65 ? (n + azarInt(1, 3)) % 4 : n;
+  if (J.trampa && J.avisoTrampa === 0) J.avisoTrampa = 3.5;
+  acorde([660, 880], .1, 'square', .07);
+}
+function perderVida(x, y, msg){
+  J.vidas--; J.rojo = .5; M.flotar(x, y, msg, '#ff4d6d', 20, 1); hud();
+  tono(180, 70, .35, 'sawtooth', .12); vibrar(70);
+  if (J.vidas <= 0) { J.estado = 'perdiendo'; J.tFin = 1.2; }
+}
+function partir(o, ang){
+  // dirección del corte en el mundo (y lógico hacia abajo → y del mundo hacia arriba)
+  const n = new THREE.Vector3(Math.sin(ang), Math.cos(ang), 0).normalize();
+  const qInv = o.mesh.quaternion.clone().invert();
+  for (const lado of [-1, 1]) {
+    const m = o.mesh.clone(true);
+    const local = n.clone().multiplyScalar(lado).applyQuaternion(qInv), plano = new THREE.Plane();
+    m.traverse(h => { if (h.isMesh) { h.material = h.material.clone(); h.material.clippingPlanes = [plano]; h.material.side = THREE.DoubleSide; } });
+    M.scene.add(m);
+    J.mitades.push({mesh:m, x:o.x, y:o.y, vx:o.vx*.4 + n.x*lado*90, vy:o.vy*.3 - n.y*lado*90, local, plano, vr:lado*3, t:1.5});
+  }
+}
+function cortar(o, ang){
+  o.cortado = true; partir(o, ang); quitar(o);
+  if (o.bomba) {
+    M.estallar(o.x, o.y, '#ffb347', 30, 9, 0, true); M.estallar(o.x, o.y, '#555555', 14, 6);
+    ruidoSonido(.6, .35, 1200); perderVida(o.x, o.y - 30, '¡BOMBA!');
+    return;
+  }
+  M.estallar(o.x, o.y, COLORES[o.col].c, 18, 8, 0, true);
+  if (o.col === J.obj) {
+    J.corte.hits++; J.cortados++;
+    const extra = J.corte.hits >= 2 ? J.corte.hits - 1 : 0;
+    J.puntos += 1 + extra; hud();
+    const f = 600*Math.pow(1.08, Math.min(J.corte.hits, 8)); tono(f, f*.6, .09, 'square', .07); ruidoSonido(.08, .1, 4000);
+    if (J.corte.hits >= 2) M.flotar(o.x, o.y - 34, '¡COMBO ×' + J.corte.hits + '!', '#fff6a0', 20, 1);
+    vibrar(10);
+  } else perderVida(o.x, o.y - 30, '¡Ese no!');
+}
+function distSeg(px, py, ax, ay, bx, by){
+  const dx = bx - ax, dy = by - ay, l = dx*dx + dy*dy || 1, t = limitar(((px - ax)*dx + (py - ay)*dy)/l, 0, 1);
+  return Math.hypot(px - ax - dx*t, py - ay - dy*t);
+}
+function terminar(){
+  J.estado = 'fin';
+  const nuevo = J.puntos > datos.record;
+  if (nuevo) datos.record = J.puntos;
+  datos.guardar(); $('hud').classList.add('oculto');
+  mostrarFin('¡Fin del entrenamiento!', J.puntos, nuevo, [['Récord', datos.record], ['Cortes buenos', J.cortados]]);
+}
+function actualizar(dt){
+  reloj += dt; M.particulas(dt); J.flash = Math.max(0, J.flash - dt); J.rojo = Math.max(0, J.rojo - dt);
+  J.avisoTrampa = Math.max(J.avisoTrampa > 0 ? .001 : 0, J.avisoTrampa - dt);
+  for (const p of J.trazo) p.t -= dt;
+  J.trazo = J.trazo.filter(p => p.t > 0);
+  for (const m of J.mitades) { m.vy += G*dt; m.x += m.vx*dt; m.y += m.vy*dt; m.t -= dt; m.mesh.rotation.z += m.vr*dt; }
+  J.mitades = J.mitades.filter(m => { if (m.t > 0 && m.y < L.VH + 80) return true; M.scene.remove(m.mesh); return false; });
+  if (J.estado === 'perdiendo' && (J.tFin -= dt) <= 0) terminar();
+  if (J.estado !== 'jugando' && J.estado !== 'menu' && J.estado !== 'perdiendo') return;
+  J.t += dt;
+  if (J.estado !== 'perdiendo') {
+    if ((J.tOla -= dt) <= 0) ola();
+    for (const p of J.pendientes) if ((p.t -= dt) <= 0) lanzar(p.col, p.bomba);
+    J.pendientes = J.pendientes.filter(p => p.t > 0);
+    if (J.estado === 'jugando' && (J.tCambio -= dt) <= 0) cambiarColor();
+    if (J.estado === 'menu' && (J.tCambio -= dt) <= 0) { J.obj = (J.obj + 1) % 4; J.tinta = J.obj; J.tCambio = 3; }
+  }
+  for (const o of J.objs) { o.vy += G*dt; o.x += o.vx*dt; o.y += o.vy*dt; o.rx += o.vrx*dt; o.ry += o.vry*dt; }
+  for (const o of J.objs) {
+    if (o.cortado || o.y < L.VH + 40 || o.vy < 0) continue;
+    o.fuera = true; quitar(o);
+    if (J.estado === 'jugando' && !o.bomba && o.col === J.obj && o.nacio > J.momento) perderVida(limitar(o.x, 60, W - 60), L.VH - 40, '¡Se escapó!');
+  }
+  J.objs = J.objs.filter(o => !o.cortado && !o.fuera);
+}
+function sincronizar(){
+  M.camara(L.VH/2);
+  M.pos(tatami, W/2, L.VH + 60, -4);
+  for (const o of J.objs) {
+    M.pos(o.mesh, o.x, o.y, 0); o.mesh.rotation.set(o.rx, o.ry, 0);
+    if (o.mesh.userData.chispa) o.mesh.userData.chispa.scale.setScalar(.8 + Math.random()*.6);
+  }
+  for (const m of J.mitades) {
+    M.pos(m.mesh, m.x, m.y, 0); m.mesh.updateMatrixWorld();
+    const n = m.local.clone().applyQuaternion(m.mesh.quaternion);
+    m.plano.setFromNormalAndCoplanarPoint(n, m.mesh.position);
+    m.mesh.traverse(h => { if (h.isMesh) { h.material.transparent = true; h.material.opacity = Math.min(1, m.t*1.5); } });
+  }
+}
+function forma2D(f, x, y, r){
+  ctx.fillStyle = '#fff'; ctx.beginPath();
+  if (f === 'circulo') ctx.arc(x, y, r, 0, 7);
+  else if (f === 'cuadro') ctx.rect(x - r*.85, y - r*.85, r*1.7, r*1.7);
+  else if (f === 'triangulo') { ctx.moveTo(x, y - r*1.05); ctx.lineTo(x + r, y + r*.75); ctx.lineTo(x - r, y + r*.75); ctx.closePath(); }
+  else for (let k=0;k<10;k++) { const a = -Math.PI/2 + k*Math.PI/5, rr = k % 2 ? r*.5 : r*1.1; ctx.lineTo(x + Math.cos(a)*rr, y + Math.sin(a)*rr); }
+  ctx.fill();
+}
+function dibujar(dt){
+  sincronizar(); M.render();
+  const VH = L.VH;
+  ctx.clearRect(0, 0, W, VH);
+  for (let k = 1; k < J.trazo.length; k++) {
+    const a = J.trazo[k-1], b = J.trazo[k];
+    ctx.strokeStyle = `rgba(255,255,255,${b.t*3})`; ctx.lineWidth = 2 + b.t*24; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  M.textos(ctx, dt);
+  if (J.estado === 'jugando' || J.estado === 'perdiendo') {
+    const c = COLORES[J.obj], tinta = COLORES[J.tinta], y = 92;
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.beginPath(); ctx.roundRect(W/2 - 112, y - 30, 224, 60, 18); ctx.fill();
+    if (J.flash > 0) { ctx.strokeStyle = `rgba(255,255,255,${J.flash*1.6})`; ctx.lineWidth = 4; ctx.stroke(); }
+    texto(ctx, 'CORTA', W/2 - 58, y, 15, '#fff');
+    texto(ctx, c.n, W/2 + 22, y, c.n.length > 5 ? 22 : 26, tinta.c, '#1b1230');
+    forma2D(c.forma, W/2 + 90, y, 9);
+    if (J.tCambio < 1.4 && J.estado === 'jugando' && Math.floor(reloj*8)%2) texto(ctx, '¡CAMBIO!', W/2, y + 46, 18, '#fff6a0', '#1b1230');
+    if (J.avisoTrampa > .01) texto(ctx, 'Fíjate en la PALABRA, no en el color de la letra', W/2, y + 46, 13, '#fff', '#1b1230');
+  }
+  if (J.rojo > 0) { ctx.fillStyle = `rgba(255,40,70,${J.rojo*.5})`; ctx.fillRect(0, 0, W, VH); }
+  if (J.estado === 'jugando' && J.t < 4) texto(ctx, 'Desliza el dedo para cortar', W/2, VH*.82, 20, '#fff', '#1b1230');
+}
+function mover(p){
+  const c = J.corte, prev = c.pts[c.pts.length - 1];
+  c.pts.push(p); J.trazo.push({x:p.x, y:p.y, t:.25});
+  if (Math.hypot(p.x - prev.x, p.y - prev.y) < 3) return;
+  if (!c.sono && Math.hypot(p.x - c.pts[0].x, p.y - c.pts[0].y) > 40) { c.sono = true; ruidoSonido(.12, .05, 2500); }
+  const ang = Math.atan2(p.y - prev.y, p.x - prev.x);
+  for (const o of J.objs) if (!o.cortado && distSeg(o.x, o.y, prev.x, prev.y, p.x, p.y) < R + 4) cortar(o, ang);
+}
+L.lienzo.addEventListener('pointerdown', e => {
+  e.preventDefault(); activarAudio();
+  if (J.estado !== 'jugando') return;
+  J.corte = {id:e.pointerId, pts:[L.punto(e)], hits:0};
+  try { L.lienzo.setPointerCapture(e.pointerId); } catch (err) {}
+});
+L.lienzo.addEventListener('pointermove', e => {
+  if (!J.corte || e.pointerId !== J.corte.id || J.estado !== 'jugando') return;
+  const lista = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const ev of (lista.length ? lista : [e])) mover(L.punto(ev));
+});
+const soltar = () => { J.corte = null; };
+L.lienzo.addEventListener('pointerup', soltar);
+L.lienzo.addEventListener('pointercancel', soltar);
+$('btnJugar').onclick = $('btnOtra').onclick = jugar;
+$('btnMenu').onclick = demo;
+
+demo();
+iniciarBucle(dt => { actualizar(dt); dibujar(dt); });
+window.__juego = {L, get J(){ return J; }, jugar, actualizar, datos, mover};
+</script>
+</body>
+</html>
